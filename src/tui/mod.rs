@@ -11,15 +11,16 @@ use crate::{
     system_sound_capture::SYSTEM_TAP_DEVICE_NAME,
     tui::{
         lufs::Lufs,
-        spectrum::{SPECTRUM_LOWER_BOUND, SPECTRUM_TARGET_DBFS, SPECTRUM_UPPER_BOUND, Spectrum},
+        spectrum::{SPECTRUM_TARGET_DBFS, Spectrum},
     },
 };
 use cpal::{Stream, traits::StreamTrait as _};
 use crossbeam::channel::{Receiver, Sender};
+use crossterm::event::KeyEvent;
 use eyre::{Result, eyre};
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{Event, KeyCode, KeyEvent, MouseEvent, MouseEventKind, poll, read},
+    crossterm::event::{Event, KeyCode, MouseEvent, MouseEventKind, poll, read},
     layout::Flex,
     prelude::*,
     style::{Style, Stylize},
@@ -65,6 +66,7 @@ enum PopupState {
     InThemesList,
     InHelpMessage,
     InInfo,
+    InSettings,
     None,
 }
 
@@ -135,11 +137,26 @@ impl Display for Mode {
     }
 }
 
-/// Settings for the [App]. Currently only the [Mode] is supported.
-#[derive(Default)]
+/// Settings.
 struct Settings {
     mode: Mode,
     selected_device_index: Option<usize>,
+    /// Zen mode (no borders)
+    zen: bool,
+    spectrum_lower_bound: f64,
+    spectrum_upper_bound: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            selected_device_index: None,
+            zen: false,
+            spectrum_lower_bound: -100.,
+            spectrum_upper_bound: -18.0,
+        }
+    }
 }
 
 struct DeviceData {
@@ -182,8 +199,6 @@ struct App {
     device_data: DeviceData,
     /// Device data like channels of the system sound capture device
     system_device_data: DeviceData,
-    /// Zen mode (no borders)
-    zen: bool,
 
     // Charts data
     /// Data used to render spectrum chart.
@@ -259,7 +274,6 @@ impl App {
                     .with_block(Block::bordered().border_type(BorderType::Rounded)),
             )?,
             ui: UI::default(),
-            zen: false,
             current_directory: PathBuf::from(""),
             mouse_position: None,
         })
@@ -340,7 +354,7 @@ impl App {
                 &self.ui.theme.waveform,
                 self.audio_file.as_ref().map(|f| f.data.as_ref()),
                 &self.settings.mode,
-                &self.zen,
+                &self.settings.zen,
             );
         }
 
@@ -370,8 +384,12 @@ impl App {
 
             if self.ui.show_window.contains(ShowWindow::SPECTRUM) {
                 self.ui.chart_rect = Some(horizontal_chunks[0]);
-                self.spectrum
-                    .render(f, horizontal_chunks[0], &self.ui.theme.spectrum, &self.zen);
+                self.spectrum.render(
+                    f,
+                    horizontal_chunks[0],
+                    &self.ui.theme.spectrum,
+                    &self.settings,
+                );
                 if let Some((x, y)) = self.mouse_position {
                     self.render_spectrum_info(f, x, y);
                 }
@@ -387,7 +405,7 @@ impl App {
                     horizontal_chunks[1],
                     &self.ui.theme.loudness,
                     analyzer,
-                    &self.zen,
+                    &self.settings.zen,
                 )
             {
                 self.handle_error(format!("Error while computing loudness: {err}"));
@@ -422,6 +440,9 @@ impl App {
             }
             PopupState::InInfo => {
                 self.render_info(f);
+            }
+            PopupState::InSettings => {
+                self.render_settings(f);
             }
             PopupState::None => (),
         }
@@ -589,6 +610,8 @@ impl App {
             u16::saturating_sub(right_bound, left_bound),
             u16::saturating_sub(y, upper_bound),
             u16::saturating_sub(lower_bound, upper_bound),
+            self.settings.spectrum_upper_bound,
+            self.settings.spectrum_lower_bound,
         );
         let hz_text = format!("{hz:.2} Hz");
         let db_text = format!("{db:.2} Db");
@@ -660,7 +683,7 @@ impl App {
 
             let state_file = path.join("state");
             if state_file.exists() {
-                self.load_state(&state_file);
+                self.load_state(&state_file, startup_file.is_some());
             }
         } else {
             self.handle_error("Config directory does not exist. Could not load theme.".to_string());
@@ -804,24 +827,45 @@ impl App {
                     }
                 };
 
-                if matches!(self.ui.popup_state, PopupState::InExplorer) {
-                    self.explorer.handle(&event)?;
-                    self.ui.needs_render = true;
-                }
+                self.ui.needs_render = true;
 
-                match event {
-                    Event::Key(key) => {
-                        // quit (only if not in any popup)
-                        if key.code == KeyCode::Char('q')
-                            && matches!(self.ui.popup_state, PopupState::None)
-                        {
+                match (&self.ui.popup_state, &event) {
+                    (PopupState::InExplorer, Event::Key(key)) => {
+                        // i don't like that it takes event, but others take key, but whatever
+                        self.explorer.handle(&event)?;
+                        self.handle_explorer_input(key);
+                        self.ui.needs_render = true;
+                    }
+                    (PopupState::InDeviceList, Event::Key(key)) => {
+                        self.handle_device_list_input(key);
+                        self.ui.needs_render = true;
+                    }
+                    (PopupState::InThemesList, Event::Key(key)) => {
+                        self.handle_themes_list_input(key);
+                        self.ui.needs_render = true;
+                    }
+                    (PopupState::InHelpMessage, Event::Key(key)) => {
+                        if key.code == KeyCode::Char('q') {
+                            self.ui.popup_state = PopupState::None;
+                        }
+                        self.ui.needs_render = true;
+                    }
+                    (PopupState::InInfo, Event::Key(key)) => {
+                        if key.code == KeyCode::Char('q') {
+                            self.ui.popup_state = PopupState::None;
+                        }
+                        self.ui.needs_render = true;
+                    }
+                    (PopupState::InSettings, Event::Key(key)) => self.handle_settings_input(key),
+                    (PopupState::None, Event::Key(key)) => {
+                        if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
                             self.player_command_tx.send(PlayerCommand::Quit)?;
                             return Ok(());
                         }
                         self.handle_input(key);
                         self.ui.needs_render = true;
                     }
-                    Event::Mouse(m) => {
+                    (_, Event::Mouse(m)) => {
                         if matches!(m.kind, MouseEventKind::Moved) {
                             if self.in_spectrum_chart(m) {
                                 self.mouse_position = Some((m.column, m.row));
@@ -833,7 +877,7 @@ impl App {
                         }
                         self.ui.needs_render = true;
                     }
-                    Event::Resize(_, _) => {
+                    (_, Event::Resize(_, _)) => {
                         self.ui.needs_render = true;
                     }
                     _ => (),
@@ -1102,18 +1146,11 @@ impl App {
         }
     }
 
-    fn handle_input(&mut self, key: KeyEvent) {
+    fn handle_input(&mut self, key: &KeyEvent) {
         match key.code {
-            // show explorer
-            KeyCode::Char('e') if matches!(self.settings.mode, Mode::Player) => {
-                match self.ui.popup_state {
-                    PopupState::None => {
-                        self.explorer.set_cwd(&self.current_directory).unwrap();
-                        self.ui.popup_state = PopupState::InExplorer;
-                    }
-                    PopupState::InExplorer => self.ui.popup_state = PopupState::None,
-                    _ => (),
-                }
+            KeyCode::Char('e') => {
+                self.explorer.set_cwd(&self.current_directory).unwrap();
+                self.ui.popup_state = PopupState::InExplorer;
             }
             // show side spectrum
             KeyCode::Char('S') => self.spectrum.show_side_freq = !self.spectrum.show_side_freq,
@@ -1154,10 +1191,7 @@ impl App {
                 }
             }
             // move playhead right and left
-            KeyCode::Right
-                if matches!(self.settings.mode, Mode::Player)
-                    && matches!(self.ui.popup_state, PopupState::None) =>
-            {
+            KeyCode::Right if matches!(self.settings.mode, Mode::Player) => {
                 self.waveform.timer.right_arrow = Some(Instant::now());
                 self.lufs.0 = [-100.; 300];
                 self.file_analyzer.reset();
@@ -1165,10 +1199,7 @@ impl App {
                     //TODO: log sending error
                 }
             }
-            KeyCode::Left
-                if matches!(self.settings.mode, Mode::Player)
-                    && matches!(self.ui.popup_state, PopupState::None) =>
-            {
+            KeyCode::Left if matches!(self.settings.mode, Mode::Player) => {
                 self.waveform.timer.left_arrow = Some(Instant::now());
                 self.lufs.0 = [-100.; 300];
                 self.file_analyzer.reset();
@@ -1176,25 +1207,17 @@ impl App {
                     //TODO: log sending error
                 }
             }
-            KeyCode::Char('1') if matches!(self.ui.popup_state, PopupState::None) => {
+            KeyCode::Char('1') => {
                 self.ui.show_window.toggle(ShowWindow::WAVEFORM);
                 self.save_state();
             }
-            KeyCode::Char('2') if matches!(self.ui.popup_state, PopupState::None) => {
+            KeyCode::Char('2') => {
                 self.ui.show_window.toggle(ShowWindow::SPECTRUM);
                 self.save_state();
             }
-            KeyCode::Char('3') if matches!(self.ui.popup_state, PopupState::None) => {
+            KeyCode::Char('3') => {
                 self.ui.show_window.toggle(ShowWindow::LOUDNESS);
                 self.save_state();
-            }
-            // Quick selection with numbers 0-9 when themes list is open
-            KeyCode::Char(c)
-                if matches!(self.ui.popup_state, PopupState::InThemesList)
-                    && c.is_ascii_digit() =>
-            {
-                let index = (c as usize) - ('0' as usize);
-                self.select_theme(index);
             }
             // this sends a test error
             // only in debug mode
@@ -1205,14 +1228,10 @@ impl App {
                 .unwrap(),
             // show devices
             KeyCode::Char('d') if matches!(self.settings.mode, Mode::Microphone) => {
-                match self.ui.popup_state {
-                    PopupState::None => self.ui.popup_state = PopupState::InDeviceList,
-                    PopupState::InDeviceList => self.ui.popup_state = PopupState::None,
-                    _ => (),
-                }
+                self.ui.popup_state = PopupState::InDeviceList;
             }
             // change mode
-            KeyCode::Char('m') if matches!(self.ui.popup_state, PopupState::None) => {
+            KeyCode::Char('m') => {
                 self.settings.mode = match self.settings.mode {
                     Mode::Player => {
                         self.reset_charts();
@@ -1236,89 +1255,7 @@ impl App {
                 };
                 self.save_state();
             }
-            // Select device using its index if the device list is shown
-            KeyCode::Char(c)
-                if matches!(self.ui.popup_state, PopupState::InDeviceList)
-                    && c.is_ascii_digit()
-                    && c != '0' =>
-            {
-                let index = (c as usize) - ('0' as usize);
-                if let Err(err) = self.select_device(index) {
-                    self.handle_error(format!("Failed to select device: {err}"));
-                }
-                self.settings.selected_device_index = Some(index);
-            }
-            // Arrow key navigation for device and theme list
-            KeyCode::Up => match self.ui.popup_state {
-                PopupState::InThemesList => {
-                    let total = list_themes().len() + 2; // + 1 for default and + 1 for custom theme
-                    let current = self.ui.selected_theme.selected().unwrap_or(0);
-                    self.ui
-                        .selected_theme
-                        .select(Some(wrap_index(current, -1, total)));
-                }
-                PopupState::InDeviceList => {
-                    let total = list_input_devices().len();
-                    let current = self.ui.selected_device.selected().unwrap_or(0);
-                    self.ui
-                        .selected_device
-                        .select(Some(wrap_index(current, -1, total)));
-                }
-                _ => (),
-            },
-            KeyCode::Down => match self.ui.popup_state {
-                PopupState::InThemesList => {
-                    let total = list_themes().len() + 2; // + 1 for default and + 1 for custom theme
-                    let current = self.ui.selected_theme.selected().unwrap_or(0);
-                    self.ui
-                        .selected_theme
-                        .select(Some(wrap_index(current, 1, total)));
-                }
-                PopupState::InDeviceList => {
-                    let total = list_input_devices().len();
-                    let current = self.ui.selected_device.selected().unwrap_or(0);
-                    self.ui
-                        .selected_device
-                        .select(Some(wrap_index(current, 1, total)));
-                }
-                _ => (),
-            },
-            KeyCode::Enter => match self.ui.popup_state {
-                PopupState::InDeviceList => {
-                    if let Err(err) =
-                        self.select_device(self.ui.selected_device.selected().unwrap_or(0))
-                    {
-                        self.handle_error(format!("Failed to select device: {err}"));
-                    }
-                }
-                PopupState::InThemesList => {
-                    self.select_theme(self.ui.selected_theme.selected().unwrap_or(0));
-                }
-                PopupState::InExplorer => {
-                    let file = self.explorer.current();
-                    let file_path = self.explorer.current().path.clone();
-                    if file.is_file() {
-                        if file_path.extension().unwrap() == "theme"
-                            || file_path.extension().unwrap() == "toml"
-                        {
-                            self.apply_theme_file(&file_path);
-                        } else {
-                            self.select_audio_file(file_path);
-                        }
-                    }
-                }
-                _ => (),
-            },
-            KeyCode::Char('t') => match self.ui.popup_state {
-                PopupState::None => self.ui.popup_state = PopupState::InThemesList,
-                PopupState::InThemesList => self.ui.popup_state = PopupState::None,
-                _ => (),
-            },
-            KeyCode::Esc | KeyCode::Char('q')
-                if !matches!(self.ui.popup_state, PopupState::None) =>
-            {
-                self.ui.popup_state = PopupState::None;
-            }
+            KeyCode::Char('t') => self.ui.popup_state = PopupState::InThemesList,
             KeyCode::Char('=' | '+') => {
                 self.waveform.timer.plus_sign = Some(Instant::now());
                 self.waveform.window = usize::max(self.waveform.window - 1, 1);
@@ -1338,23 +1275,106 @@ impl App {
                 self.refresh_waveform();
                 self.ui.needs_render = true;
             }
-            KeyCode::Char('h' | '?') | KeyCode::F(1) => match self.ui.popup_state {
-                PopupState::None => self.ui.popup_state = PopupState::InHelpMessage,
-                PopupState::InHelpMessage => self.ui.popup_state = PopupState::None,
-                _ => (),
-            },
-            KeyCode::Char('i') => match self.ui.popup_state {
-                PopupState::None => self.ui.popup_state = PopupState::InInfo,
-                PopupState::InInfo => self.ui.popup_state = PopupState::None,
-                _ => (),
-            },
+            KeyCode::Char('h' | '?') | KeyCode::F(1) => {
+                self.ui.popup_state = PopupState::InHelpMessage;
+            }
+            KeyCode::Char('i') => self.ui.popup_state = PopupState::InInfo,
             KeyCode::Char('z') => {
-                self.zen = !self.zen;
+                self.settings.zen = !self.settings.zen;
                 self.save_state();
+            }
+            KeyCode::Char('s') => self.ui.popup_state = PopupState::InSettings,
+            _ => (),
+        }
+    }
+
+    fn handle_explorer_input(&mut self, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Char('q' | 'e') => self.ui.popup_state = PopupState::None,
+            KeyCode::Enter => {
+                let file = self.explorer.current();
+                let file_path = self.explorer.current().path.clone();
+                if file.is_file() {
+                    if file_path.extension().unwrap() == "theme"
+                        || file_path.extension().unwrap() == "toml"
+                    {
+                        self.apply_theme_file(&file_path);
+                    } else {
+                        self.select_audio_file(file_path);
+                    }
+                }
             }
             _ => (),
         }
     }
+
+    fn handle_themes_list_input(&mut self, key: &KeyEvent) {
+        match key.code {
+            // Quick selection with numbers 0-9 when themes list is open
+            KeyCode::Char('q' | 't') => self.ui.popup_state = PopupState::None,
+            KeyCode::Char(c) if c.is_ascii_digit() => {
+                let index = (c as usize) - ('0' as usize);
+                self.select_theme(index);
+            }
+            // Arrow key navigation for device and theme list
+            KeyCode::Up => {
+                let total = list_themes().len() + 2; // + 1 for default and + 1 for custom theme
+                let current = self.ui.selected_theme.selected().unwrap_or(0);
+                self.ui
+                    .selected_theme
+                    .select(Some(wrap_index(current, -1, total)));
+            }
+            KeyCode::Down => {
+                let total = list_themes().len() + 2; // + 1 for default and + 1 for custom theme
+                let current = self.ui.selected_theme.selected().unwrap_or(0);
+                self.ui
+                    .selected_theme
+                    .select(Some(wrap_index(current, 1, total)));
+            }
+            KeyCode::Enter => {
+                self.select_theme(self.ui.selected_theme.selected().unwrap_or(0));
+            }
+            _ => (),
+        }
+    }
+
+    fn handle_device_list_input(&mut self, key: &KeyEvent) {
+        match key.code {
+            // Select device using its index if the device list is shown
+            KeyCode::Char('q' | 'd') => self.ui.popup_state = PopupState::None,
+            KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                let index = (c as usize) - ('0' as usize);
+                if let Err(err) = self.select_device(index) {
+                    self.handle_error(format!("Failed to select device: {err}"));
+                }
+                self.settings.selected_device_index = Some(index);
+            }
+            KeyCode::Up => {
+                let total = list_input_devices().len();
+                let current = self.ui.selected_device.selected().unwrap_or(0);
+                self.ui
+                    .selected_device
+                    .select(Some(wrap_index(current, -1, total)));
+            }
+            KeyCode::Down => {
+                let total = list_input_devices().len();
+                let current = self.ui.selected_device.selected().unwrap_or(0);
+                self.ui
+                    .selected_device
+                    .select(Some(wrap_index(current, 1, total)));
+            }
+            KeyCode::Enter => {
+                if let Err(err) =
+                    self.select_device(self.ui.selected_device.selected().unwrap_or(0))
+                {
+                    self.handle_error(format!("Failed to select device: {err}"));
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn handle_settings_input(&mut self, key: &KeyEvent) {}
 
     /// Save UI state
     fn save_state(&mut self) {
@@ -1377,7 +1397,7 @@ impl App {
                 self.ui.show_window.contains(ShowWindow::WAVEFORM),
                 self.ui.show_window.contains(ShowWindow::SPECTRUM),
                 self.ui.show_window.contains(ShowWindow::LOUDNESS),
-                self.zen,
+                self.settings.zen,
                 mode_str,
             );
 
@@ -1778,6 +1798,10 @@ impl App {
         f.render_widget(table, area);
     }
 
+    fn render_settings(&self, f: &mut Frame) {
+        todo!()
+    }
+
     fn reset_charts(&mut self) {
         self.is_playing_audio = false;
         self.waveform.waveform.clear();
@@ -1888,7 +1912,7 @@ impl App {
         }
     }
 
-    fn load_state(&mut self, state_file: &std::path::Path) {
+    fn load_state(&mut self, state_file: &std::path::Path, startup_file_was_provided: bool) {
         let Ok(contents) = fs::read_to_string(state_file) else {
             return;
         };
@@ -1917,10 +1941,14 @@ impl App {
                 }
                 "zen" => {
                     if let Ok(enabled) = val.parse::<bool>() {
-                        self.zen = enabled;
+                        self.settings.zen = enabled;
                     }
                 }
                 "mode" => {
+                    if startup_file_was_provided {
+                        self.settings.mode = Mode::Player;
+                        continue;
+                    }
                     self.settings.mode = match val {
                         "player" => Mode::Player,
                         "microphone" => Mode::Microphone,
@@ -1933,7 +1961,7 @@ impl App {
         }
     }
 
-    fn in_spectrum_chart(&self, m: MouseEvent) -> bool {
+    fn in_spectrum_chart(&self, m: &MouseEvent) -> bool {
         if self.ui.show_window.contains(ShowWindow::SPECTRUM)
             && let Some(r) = self.ui.chart_rect
         {
@@ -1952,7 +1980,14 @@ impl App {
         false
     }
 
-    fn map_mouse_position_to_chart_point(x: u16, max_x: u16, y: u16, max_y: u16) -> (f32, f32) {
+    fn map_mouse_position_to_chart_point(
+        x: u16,
+        max_x: u16,
+        y: u16,
+        max_y: u16,
+        spectrum_upper_bound: f64,
+        spectrum_lower_bound: f64,
+    ) -> (f32, f32) {
         // x
         let min_freq_log = 20f32.log10();
         let max_freq_log = 20000f32.log10();
@@ -1965,7 +2000,7 @@ impl App {
         // y
         let t = y as f32 / max_y as f32;
         let y =
-            SPECTRUM_UPPER_BOUND as f32 + t * (SPECTRUM_LOWER_BOUND - SPECTRUM_UPPER_BOUND) as f32;
+            spectrum_upper_bound as f32 + t * (spectrum_lower_bound - spectrum_upper_bound) as f32;
 
         (x, y)
     }

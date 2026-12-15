@@ -8,10 +8,8 @@ use ratatui::{
 };
 
 pub const SPECTRUM_TARGET_DBFS: f32 = -13.0;
-pub const SPECTRUM_LOWER_BOUND: f64 = -100.0;
-pub const SPECTRUM_UPPER_BOUND: f64 = -18.0;
 
-use crate::tui::theme::SpectrumTheme;
+use crate::tui::{Settings, theme::SpectrumTheme};
 
 /// Spectrum
 ///  data for the UI.
@@ -37,7 +35,13 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &SpectrumTheme, zen: &bool) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &SpectrumTheme,
+        settings: &Settings,
+    ) {
         let s = Style::default().bg(theme.background.unwrap());
         let fg = s.fg(theme.axes_labels.unwrap());
         let ax = s.fg(theme.axes.unwrap());
@@ -77,18 +81,18 @@ impl Spectrum {
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Area)
                 .style(mf)
-                .fill_to_y(SPECTRUM_LOWER_BOUND)
+                .fill_to_y(settings.spectrum_lower_bound)
                 .data(&mid_freq_normalized),
             Dataset::default()
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Area)
                 .style(sf)
-                .fill_to_y(SPECTRUM_LOWER_BOUND)
+                .fill_to_y(settings.spectrum_lower_bound)
                 .data(&side_freq_normalized),
         ];
 
         let chart = Chart::new(datasets)
-            .block(if *zen {
+            .block(if settings.zen {
                 Block::new()
             } else {
                 Block::bordered()
@@ -128,15 +132,17 @@ impl Spectrum {
                 Axis::default()
                     .title("dBFS".to_span().style(fg))
                     .labels(vec![
-                        Span::raw(SPECTRUM_LOWER_BOUND.to_string()).style(fg),
+                        Span::raw(settings.spectrum_lower_bound.to_string()).style(fg),
                         Span::raw(
-                            ((SPECTRUM_UPPER_BOUND + SPECTRUM_LOWER_BOUND) / 2f64).to_string(),
+                            ((settings.spectrum_upper_bound + settings.spectrum_lower_bound)
+                                / 2f64)
+                                .to_string(),
                         )
                         .style(fg),
-                        Span::raw(SPECTRUM_UPPER_BOUND.to_string()).style(fg),
+                        Span::raw(settings.spectrum_upper_bound.to_string()).style(fg),
                     ])
                     .style(ax)
-                    .bounds([SPECTRUM_LOWER_BOUND, SPECTRUM_UPPER_BOUND]),
+                    .bounds([settings.spectrum_lower_bound, settings.spectrum_upper_bound]),
             )
             .style(s);
 
