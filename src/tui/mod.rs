@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 use crate::system_sound_capture;
 use crate::{
-    analyzer::{self, Analyzer},
+    analyzer::{self, Analyzer, WaveformEnvelope},
     audio_capture::{self, AudioDevice, list_input_devices},
     audio_player::{AudioFile, PlayerCommand},
     builtin_themes::{self, list_themes},
@@ -138,7 +138,7 @@ impl Display for Mode {
 }
 
 /// Settings.
-struct Settings {
+pub struct Settings {
     mode: Mode,
     selected_device_index: Option<usize>,
     /// Zen mode (no borders)
@@ -205,6 +205,10 @@ struct App {
     spectrum: Spectrum,
     /// Data used to render waveform.
     waveform: WaveForm,
+    /// Min/max envelope of the whole audio file, used to fill the waveform
+    /// without rescanning its window. Built lazily, reset when a new file
+    /// is loaded.
+    waveform_envelope: Option<WaveformEnvelope>,
     settings: Settings,
     lufs: Lufs,
     //UI
@@ -267,6 +271,7 @@ impl App {
             system_device_data: DeviceData { channels: 2 },
             spectrum: Spectrum::default(),
             waveform: WaveForm::default(),
+            waveform_envelope: None,
             lufs: Lufs::default(),
             settings: Settings::default(),
             explorer: FileExplorerBuilder::build_with_theme(
@@ -353,8 +358,7 @@ impl App {
                 vertical_chunks[0],
                 &self.ui.theme.waveform,
                 self.audio_file.as_ref().map(|f| f.data.as_ref()),
-                &self.settings.mode,
-                &self.settings.zen,
+                &self.settings,
             );
         }
 
@@ -663,6 +667,8 @@ impl App {
             self.spectrum.gain_compensation = 0.0;
         }
         self.audio_file = Some(audio_file);
+        // the envelope gets rebuilt from the new samples on the next update
+        self.waveform_envelope = None;
         self.update_waveform_data(0);
     }
 
@@ -1018,6 +1024,12 @@ impl App {
         let Some(audio_file) = self.audio_file.as_ref() else {
             return;
         };
+
+        // built lazily; reset in `receive_audio_file`
+        if self.waveform_envelope.is_none() {
+            self.waveform_envelope = Some(WaveformEnvelope::new(&audio_file.data.samples));
+        }
+
         let pos = raw_pos / audio_file.channels() as usize;
         self.waveform.playhead = pos;
 
@@ -1043,20 +1055,29 @@ impl App {
             * audio_file.sample_rate() as usize
             * audio_file.channels() as usize;
         let all_samples = &audio_file.data.samples;
-        let (w, w_start) = match relative_position {
-            Pos::AtBeginning => (&all_samples[0..win], 0),
-            Pos::AtEnd => {
-                let start = all_samples.len() - win;
-                (&all_samples[start..], start)
-            }
+        let len = all_samples.len();
+        // the absolute sample range to display, clamped to the file
+        let (start, end) = match relative_position {
+            Pos::AtBeginning => (0, win.min(len)),
+            Pos::AtEnd => (len.saturating_sub(win), len),
             Pos::InMiddle => {
                 let half = win / 2;
-                let start = raw_pos - half;
-                (&all_samples[start..start + win], start)
+                let start = raw_pos.saturating_sub(half);
+                (start, (start + win).min(len))
             }
         };
 
-        Analyzer::get_waveform(w, &mut self.waveform.waveform, w_start);
+        // serve the window from the envelope when the bins are wide enough
+        // to span whole blocks, otherwise scan the samples directly
+        let bins = self.waveform.waveform.len() / 2;
+        if bins > 0
+            && let Some(envelope) = self.waveform_envelope.as_ref()
+            && WaveformEnvelope::suits(win / bins)
+        {
+            envelope.fill_bins(&mut self.waveform.waveform, start, end);
+        } else {
+            Analyzer::get_waveform(&all_samples[start..end], &mut self.waveform.waveform, start);
+        }
     }
 
     fn refresh_waveform(&mut self) {
@@ -1259,20 +1280,22 @@ impl App {
             KeyCode::Char('=' | '+') => {
                 self.waveform.timer.plus_sign = Some(Instant::now());
                 self.waveform.window = usize::max(self.waveform.window - 1, 1);
-                self.refresh_waveform();
+                if matches!(self.settings.mode, Mode::Player) {
+                    self.refresh_waveform();
+                }
                 self.ui.needs_render = true;
             }
             KeyCode::Char('-' | '_') => {
-                let bound = if let Some(file) = self.audio_file.as_ref()
-                    && file.data.duration.as_secs() < 15
-                {
+                let bound = if let Some(file) = self.audio_file.as_ref() {
                     file.data.duration.as_secs()
                 } else {
                     15
                 };
                 self.waveform.timer.minus_sign = Some(Instant::now());
                 self.waveform.window = usize::min(self.waveform.window + 1, bound as usize);
-                self.refresh_waveform();
+                if matches!(self.settings.mode, Mode::Player) {
+                    self.refresh_waveform();
+                }
                 self.ui.needs_render = true;
             }
             KeyCode::Char('h' | '?') | KeyCode::F(1) => {

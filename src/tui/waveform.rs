@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{
     audio_player::AudioData,
-    tui::{Mode, fmt_time, theme::WaveformTheme},
+    tui::{Mode, Settings, fmt_time, theme::WaveformTheme},
 };
 
 pub struct Timer {
@@ -38,14 +38,13 @@ impl WaveForm {
         area: Rect,
         theme: &WaveformTheme,
         audio_data: Option<&AudioData>,
-        mode: &Mode,
-        zen: &bool,
+        settings: &Settings,
     ) {
         // Match the number of waveform bins to the number of dot columns of the chart.
         // Multiply waveform area width by 2 since Braille gives 2 dot columns per cell.
         // Substract 2 becasue the bordered block takes 2 cells (left and right borders).
         // In zen mode there's no bordered block.
-        let dots = if !*zen {
+        let dots = if !settings.zen {
             usize::from(area.width.saturating_sub(2)) * 2
         } else {
             area.width as usize * 2
@@ -69,10 +68,9 @@ impl WaveForm {
         let sample_rate = audio_data.map_or(44100, |d| d.sample_rate);
         let duration = audio_data.map_or(Duration::ZERO, |d| d.duration);
 
-        let playhead_chart = if !matches!(mode, Mode::Player) {
+        let playhead_chart = if !matches!(settings.mode, Mode::Player) {
             [(-1., -1.), (-1., -1.)]
         } else {
-            // just copy-pasted from tui/mod.rs:959
             let pos_in_sec = self.playhead as f32 / sample_rate as f32;
             enum Pos {
                 AtBeginning,
@@ -105,7 +103,7 @@ impl WaveForm {
 
         // get current playback time in seconds
         let playhead_ms = (self.playhead as f64 / sample_rate as f64 * 1000.) as u64;
-        let (current_time, total_duration) = match mode {
+        let (current_time, total_duration) = match settings.mode {
             Mode::Player => match audio_data {
                 Some(data) => (
                     fmt_time(playhead_ms / 1000),
@@ -134,8 +132,8 @@ impl WaveForm {
 
         // render chart
         let title = audio_data.map_or("", |data| data.title.as_str());
-        let mode_text = mode.to_span().style(lb);
-        let upper_right_title = match mode {
+        let mode_text = settings.mode.to_span().style(lb);
+        let upper_right_title = match settings.mode {
             Mode::Microphone => Line::from(vec![
                 "d".bold().style(hl),
                 "evice: ".to_span().style(lb),
@@ -157,7 +155,7 @@ impl WaveForm {
         // let x_min = 15000. - (self.window as usize * 1000) as f64 ;
         // build the chart widget
         let chart = Chart::new(datasets)
-            .block(if *zen {
+            .block(if settings.zen {
                 Block::new()
             } else {
                 Block::bordered()
