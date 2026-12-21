@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType},
 };
 
-pub const SPECTRUM_TARGET_DBFS: f32 = -13.0;
+pub const SPECTRUM_TARGET_DBFS: f32 = 0.0;
 
 use crate::tui::{Settings, theme::SpectrumTheme};
 
@@ -136,6 +136,7 @@ impl Spectrum {
                         Span::raw(
                             ((settings.spectrum_upper_bound + settings.spectrum_lower_bound)
                                 / 2f64)
+                                .round()
                                 .to_string(),
                         )
                         .style(fg),

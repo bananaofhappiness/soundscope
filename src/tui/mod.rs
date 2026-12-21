@@ -23,11 +23,11 @@ use ratatui::{
     crossterm::event::{Event, KeyCode, MouseEvent, MouseEventKind, poll, read},
     layout::Flex,
     prelude::*,
-    style::{Style, Stylize},
+    style::{Style, Styled, Stylize},
     text::{ToLine, ToSpan},
     widgets::{
         Block, BorderType, Cell, Clear, FrameExt, List, ListItem, ListState, Paragraph, Row, Table,
-        Wrap,
+        TableState, Wrap,
     },
 };
 use ratatui_explorer::{FileExplorer, FileExplorerBuilder};
@@ -99,6 +99,8 @@ struct UI {
     selected_theme: ListState,
     /// Selected device index in devices list
     selected_device: ListState,
+    /// Selected device index in devices list
+    selected_setting: TableState,
 }
 
 impl Default for UI {
@@ -113,6 +115,7 @@ impl Default for UI {
             needs_render: true,
             selected_theme: ListState::default().with_selected(Some(0)),
             selected_device: ListState::default().with_selected(Some(0)),
+            selected_setting: TableState::default().with_selected(Some(0)),
         }
     }
 }
@@ -531,10 +534,10 @@ impl App {
 
     fn render_themes_list(&mut self, f: &mut Frame) {
         let s = Style::default()
-            .fg(self.ui.theme.devices.foreground.unwrap())
-            .bg(self.ui.theme.devices.background.unwrap());
-        let bd = s.fg(self.ui.theme.devices.borders.unwrap());
-        let hl = s.fg(self.ui.theme.devices.highlight.unwrap());
+            .fg(self.ui.theme.themes_list.foreground.unwrap())
+            .bg(self.ui.theme.themes_list.background.unwrap());
+        let bd = s.fg(self.ui.theme.themes_list.borders.unwrap());
+        let hl = s.fg(self.ui.theme.themes_list.highlight.unwrap());
         let area = Self::get_popup_area_with_lenght(f.area(), 21, 40);
         f.render_widget(Clear, area);
 
@@ -549,7 +552,7 @@ impl App {
                 let is_selected = i + 1 == self.ui.selected_theme.selected().unwrap_or(0);
 
                 let item_style = if is_selected {
-                    hl.bg(self.ui.theme.devices.background.unwrap())
+                    hl.bg(self.ui.theme.themes_list.background.unwrap())
                 } else {
                     s
                 };
@@ -566,7 +569,7 @@ impl App {
         let is_default_selected = self.ui.selected_theme.selected().unwrap_or(0) == 0;
 
         let default_style = if is_default_selected {
-            hl.bg(self.ui.theme.devices.background.unwrap())
+            hl.bg(self.ui.theme.themes_list.background.unwrap())
         } else {
             s
         };
@@ -581,7 +584,7 @@ impl App {
         let is_custom_selected = themes.len() + 1 == self.ui.selected_theme.selected().unwrap_or(0);
 
         let custom_style = if is_custom_selected {
-            hl.bg(self.ui.theme.devices.background.unwrap())
+            hl.bg(self.ui.theme.themes_list.background.unwrap())
         } else {
             s
         };
@@ -851,7 +854,10 @@ impl App {
                         self.ui.needs_render = true;
                     }
                     (PopupState::InHelpMessage, Event::Key(key)) => {
-                        if key.code == KeyCode::Char('q') {
+                        if key.code == KeyCode::Char('q')
+                            || key.code == KeyCode::Char('h')
+                            || key.code == KeyCode::F(1)
+                        {
                             self.ui.popup_state = PopupState::None;
                         }
                         self.ui.needs_render = true;
@@ -1397,7 +1403,40 @@ impl App {
         }
     }
 
-    fn handle_settings_input(&mut self, key: &KeyEvent) {}
+    fn handle_settings_input(&mut self, key: &KeyEvent) {
+        let total = 2; // gotta remember how many settings options we have lol
+        let current = self.ui.selected_setting.selected().unwrap_or(0);
+        let editing = match current {
+            // TODO: enum or something that represents different options so i don't have to remember.
+            // but there's only 2 of them right now so it's ok
+            0 => &mut self.settings.spectrum_upper_bound,
+            1 => &mut self.settings.spectrum_lower_bound,
+            _ => &mut self.settings.spectrum_upper_bound,
+        };
+        match key.code {
+            // Select device using its index if the device list is shown
+            KeyCode::Char('q' | 's') => self.ui.popup_state = PopupState::None,
+            KeyCode::Up => self
+                .ui
+                .selected_setting
+                .select(Some(wrap_index(current, -1, total))),
+
+            KeyCode::Down => self
+                .ui
+                .selected_setting
+                .select(Some(wrap_index(current, 1, total))),
+            KeyCode::Right => *editing += 1.,
+            KeyCode::Left => *editing -= 1.,
+            KeyCode::Char(' ') => match current {
+                // TODO: enum or something that represents different options so i don't have to remember.
+                // but there's only 2 of them right now so it's ok
+                0 => self.settings.spectrum_upper_bound = -18.,
+                1 => self.settings.spectrum_lower_bound = -100.,
+                _ => self.settings.spectrum_upper_bound = -18.,
+            },
+            _ => (),
+        }
+    }
 
     /// Save UI state
     fn save_state(&mut self) {
@@ -1687,6 +1726,7 @@ impl App {
             table_row!["m", "Change mode", hl],
             table_row!["d", "Toggle device list", hl],
             table_row!["t", "Select theme", hl],
+            table_row!["s", "Open settings", hl],
             table_row!["z", "Toggle zen mode", hl],
             table_row!["?/h/F1", "Show this window", hl],
             table_row!["q/Ctrl+c", "Quit", hl],
@@ -1704,7 +1744,7 @@ impl App {
             table_row!["Up/Down", "Navigate in explorer", hl],
             table_row!["", "device and theme lists", hl],
         ];
-        let area = Self::get_popup_area_with_lenght(f.area(), (rows.len() + 2) as u16, 38);
+        let area = Self::get_popup_area_with_lenght(f.area(), (rows.len() + 2) as u16, 39);
         f.render_widget(Clear, area);
 
         let widths = [Constraint::Percentage(30), Constraint::Percentage(70)];
@@ -1821,8 +1861,49 @@ impl App {
         f.render_widget(table, area);
     }
 
-    fn render_settings(&self, f: &mut Frame) {
-        todo!()
+    fn render_settings(&mut self, f: &mut Frame) {
+        let s = Style::default()
+            .fg(self.ui.theme.settings.foreground.unwrap())
+            .bg(self.ui.theme.settings.background.unwrap());
+        let bd = s.fg(self.ui.theme.settings.borders.unwrap());
+        let hl = s.fg(self.ui.theme.settings.highlight.unwrap());
+
+        fn make_a_row<'a>(setting: &'a str, value: &'a str, hl: Option<Style>) -> Row<'a> {
+            if let Some(hl) = hl {
+                return Row::new(vec![
+                    Cell::new(setting.set_style(hl)),
+                    Cell::new(value).set_style(hl),
+                ]);
+            }
+            Row::new(vec![Cell::new(setting), Cell::new(value)])
+        }
+
+        fn h(this: usize, selected: usize, hl: Style) -> Option<Style> {
+            if selected == this { Some(hl) } else { None }
+        }
+
+        let sel = self.ui.selected_setting.selected().unwrap_or_default();
+
+        let spub = format!("← {} →", self.settings.spectrum_upper_bound);
+        let splb = format!("← {} →", self.settings.spectrum_lower_bound);
+
+        let rows = vec![
+            make_a_row("Spectrogram upper bound", &spub, h(0, sel, hl)),
+            make_a_row("Spectrogram lower bound", &splb, h(1, sel, hl)),
+        ];
+        let area = Self::get_popup_area_with_lenght(f.area(), (rows.len() + 2) as u16, 40);
+        f.render_widget(Clear, area);
+
+        let widths = [Constraint::Percentage(70), Constraint::Percentage(30)];
+        let table = Table::new(rows, widths).style(s).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                // .title("Settings")
+                .title("← & → to change; space to default")
+                .style(bd),
+        );
+
+        f.render_widget(table, area);
     }
 
     fn reset_charts(&mut self) {

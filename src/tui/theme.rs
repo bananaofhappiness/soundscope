@@ -9,7 +9,9 @@ pub struct Theme {
     pub waveform: WaveformTheme,
     pub spectrum: SpectrumTheme,
     pub loudness: LufsTheme,
-    pub devices: DeviceListTheme,
+    pub devices: ListTheme,
+    pub themes_list: ListTheme,
+    pub settings: ListTheme,
     pub explorer: ExplorerTheme,
     pub error: ErrorTheme,
     pub help: HelpMessageTheme,
@@ -83,6 +85,20 @@ impl Theme {
         );
 
         fill_fields!(self.devices.
+            background <- bg,
+            foreground <- fg,
+            borders <- fg,
+            highlight <- hl,
+        );
+
+        fill_fields!(self.themes_list.
+            background <- bg,
+            foreground <- fg,
+            borders <- fg,
+            highlight <- hl,
+        );
+
+        fill_fields!(self.settings.
             background <- bg,
             foreground <- fg,
             borders <- fg,
@@ -178,7 +194,7 @@ pub struct LufsTheme {
 
 /// Used to define the theme for the devices list.
 #[derive(Debug, Deserialize, Default)]
-pub struct DeviceListTheme {
+pub struct ListTheme {
     pub background: Option<Color>,
     pub foreground: Option<Color>,
     pub borders: Option<Color>,
@@ -230,7 +246,9 @@ fn test_fill_macro() {
         waveform: WaveformTheme::default(),
         spectrum: SpectrumTheme::default(),
         loudness: LufsTheme::default(),
-        devices: DeviceListTheme::default(),
+        devices: ListTheme::default(),
+        themes_list: ListTheme::default(),
+        settings: ListTheme::default(),
         explorer: ExplorerTheme::default(),
         error: ErrorTheme::default(),
         help: HelpMessageTheme::default(),
