@@ -747,9 +747,11 @@ impl App {
             std::thread::sleep(Duration::from_millis(8));
             self.ui.needs_render = false;
 
+            let latest_playback_position = self.drain_playback_position();
+
             match self.settings.mode {
                 Mode::Player => {
-                    if let Ok(pos) = self.playback_position_rx.try_recv()
+                    if let Some(pos) = latest_playback_position
                         && self.audio_file.is_some()
                     {
                         let prev_playhead = self.waveform.playhead;
@@ -1037,6 +1039,16 @@ impl App {
             Mode::System => &mut self.system_sound_analyzer,
             Mode::Player => &mut self.file_analyzer,
         }
+    }
+
+    /// Drains `playback_position_rx` and returns the most recent position, or
+    /// `None` if no new position arrived since the last call.
+    fn drain_playback_position(&mut self) -> Option<usize> {
+        let mut latest = None;
+        while let Ok(pos) = self.playback_position_rx.try_recv() {
+            latest = Some(pos);
+        }
+        latest
     }
 
     // had to factor it out so we can update waveform while resizing the window while at pause.
@@ -2418,6 +2430,37 @@ mod tests {
         // L = R means mid = signal and side = silence
         assert_spectrum_peak_near_500hz(&app);
         assert_side_is_silent(&app);
+    }
+
+    #[test]
+    fn test_drain_playback_position_returns_latest_and_empties_channel() {
+        // simulate positions piling up in the channel, e.g. while the file
+        // was playing in system sound mode
+        let (playback_position_tx, playback_position_rx) = channel::unbounded();
+        let (player_command_tx, _) = channel::unbounded();
+        let (_, audio_file_rx) = channel::unbounded();
+        let (_, error_rx) = channel::unbounded();
+        let mut app = App::new(
+            None,
+            player_command_tx,
+            audio_file_rx,
+            playback_position_rx,
+            error_rx,
+        )
+        .unwrap();
+
+        assert_eq!(app.drain_playback_position(), None);
+
+        for pos in [0, 2048, 4096, 6144, 8192] {
+            playback_position_tx.send(pos).unwrap();
+        }
+
+        // only the most recent position must be returned, the stale ones
+        // discarded, so the visualization jumps straight to the current one
+        assert_eq!(app.drain_playback_position(), Some(8192));
+        // and the channel must be left empty, so nothing keeps advancing the
+        // charts after a pause
+        assert_eq!(app.drain_playback_position(), None);
     }
 
     /// Finds the highest peak of the mid spectrum and checks that it is near 500 Hz.
