@@ -25,10 +25,19 @@ pub struct Timer {
 /// Waveform data for the UI.
 pub struct WaveForm {
     pub window: usize, // in seconds
+    /// Window of each mode, `window` mirrors the active mode's slot.
+    pub windows: [usize; 3],
     pub device_name: String,
     pub timer: Timer,
     pub waveform: Vec<(f64, f64)>,
     pub playhead: usize,
+}
+
+impl WaveForm {
+    pub fn switch_window(&mut self, from: Mode, to: Mode) {
+        self.windows[from.index()] = self.window;
+        self.window = self.windows[to.index()];
+    }
 }
 
 impl WaveForm {
@@ -217,6 +226,7 @@ impl Default for WaveForm {
             waveform: vec![(0., 0.); 1000],
             playhead: 0,
             window: 15,
+            windows: [15; 3],
             device_name: String::new(),
             timer: Timer {
                 left_arrow: None,

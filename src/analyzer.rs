@@ -281,15 +281,16 @@ impl WaveformEnvelope {
         }
 
         let b = Self::BLOCK_SIZE;
-        // snap the window outward to whole blocks: nothing gets cut off,
-        // the visible window grows by up to one block per bin
-        let first = (start / b).min(blocks);
-        let last = end.div_ceil(b).min(blocks);
-        let per_bin = last.saturating_sub(first).div_ceil(bins).max(1);
+        // bin width in blocks, derived from the window length: constant
+        // while the window and the terminal width are fixed
+        let per_bin = end.saturating_sub(start).div_ceil(b).div_ceil(bins).max(1);
+        // the bin boundary at or before the window start: the picture
+        // scrolls one bin at a time as the window crosses boundaries
+        let base = start / b / per_bin * per_bin;
 
         for i in 0..bins {
             let x = i as f64;
-            let a = first + i * per_bin;
+            let a = base + i * per_bin;
             let z = (a + per_bin).min(blocks);
             if a >= z {
                 // past the end of the buffer: blank the bin, like
@@ -664,13 +665,12 @@ mod tests {
         envelope.fill_bins(&mut waveform, start, end);
 
         let b = WaveformEnvelope::BLOCK_SIZE;
-        let first = start / b;
-        let last = end.div_ceil(b);
-        let per_bin = (last - first).div_ceil(bins);
+        let per_bin = (end - start).div_ceil(b).div_ceil(bins);
+        let base = start / b / per_bin * per_bin;
 
         for i in 0..bins {
-            let a = (first + i * per_bin) * b;
-            let z = ((first + (i + 1) * per_bin) * b).min(samples.len());
+            let a = (base + i * per_bin) * b;
+            let z = ((base + (i + 1) * per_bin) * b).min(samples.len());
             let expected_min = (a..z).map(sample_at).fold(f32::MAX, f32::min) as f64;
             let expected_max = (a..z).map(sample_at).fold(f32::MIN, f32::max) as f64;
             assert_eq!(waveform[i * 2], (i as f64, expected_min));
@@ -698,18 +698,32 @@ mod tests {
     }
 
     #[test]
-    /// Sliding the window by less than a block must not change the output:
-    /// bins are anchored to absolute block boundaries.
-    fn test_envelope_stable_under_sub_block_slide() {
+    /// Sliding the window by less than a bin width must not change the
+    /// output, and sliding it by a full bin width must shift the bins by
+    /// exactly one position: bin boundaries are anchored to absolute
+    /// multiples of the bin width, so the picture never flickers while
+    /// the window slides.
+    fn test_envelope_stable_under_sub_bin_slide() {
         let sample_at = |abs: usize| ((abs * 7) % 13) as f32 - 6.0;
         let samples: Vec<f32> = (0..4096).map(sample_at).collect();
         let envelope = WaveformEnvelope::new(&samples);
 
+        // window of 2048 samples over 20 bins: bin width = 2 blocks = 128
+        // samples
         let mut a = vec![(f64::NAN, f64::NAN); 40];
         let mut b = vec![(f64::NAN, f64::NAN); 40];
-        envelope.fill_bins(&mut a, 64 + 10, 64 + 10 + 1024);
-        envelope.fill_bins(&mut b, 64 + 50, 64 + 50 + 1024);
+        envelope.fill_bins(&mut a, 0, 2048);
+        // 100 < 128: still inside the first bin, nothing must change
+        envelope.fill_bins(&mut b, 100, 2148);
         assert_eq!(a, b);
+
+        // a full bin width: the content shifts by exactly one bin (x is
+        // the column index, so only the envelope values shift)
+        envelope.fill_bins(&mut b, 128, 2176);
+        for i in 0..19 {
+            assert_eq!(b[i * 2].1, a[(i + 1) * 2].1);
+            assert_eq!(b[i * 2 + 1].1, a[(i + 1) * 2 + 1].1);
+        }
     }
 
     #[test]
@@ -722,11 +736,12 @@ mod tests {
         let bins = 20;
         let mut waveform = vec![(-1., -1.); bins * 2];
         envelope.fill_bins(&mut waveform, 0, 10_000);
-        // 1000 samples = 16 blocks, one per bin: bins 0..16 carry data,
-        // the rest must be blanked
+        // 1000 samples = 16 blocks; a 10000-sample window over 20 bins
+        // gives 8 blocks per bin, so only bins 0 and 1 carry data, the
+        // rest must be blanked
         for (i, &(x, y)) in waveform.iter().enumerate() {
             assert_eq!(x, (i / 2) as f64);
-            if i / 2 < 16 {
+            if i / 2 < 2 {
                 assert_eq!(y, 0.5);
             } else {
                 assert_eq!(y, 0.);

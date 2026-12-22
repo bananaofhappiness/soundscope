@@ -7,12 +7,11 @@ use ratatui::{
     widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType},
 };
 
-pub const SPECTRUM_TARGET_DBFS: f32 = 0.0;
+pub const SPECTRUM_TARGET_DBFS: f32 = -14.0;
 
-use crate::tui::{Settings, theme::SpectrumTheme};
+use crate::tui::{Mode, Settings, theme::SpectrumTheme};
 
-/// Spectrum
-///  data for the UI.
+/// Spectrum data for the UI.
 pub struct Spectrum {
     pub mid_freq: Vec<(f64, f64)>,
     pub side_freq: Vec<(f64, f64)>,
@@ -91,6 +90,12 @@ impl Spectrum {
                 .data(&side_freq_normalized),
         ];
 
+        let units = if matches!(settings.mode, Mode::Player) {
+            "dBFS (norm.)".to_span().style(fg)
+        } else {
+            "dBFS".to_span().style(fg)
+        };
+
         let chart = Chart::new(datasets)
             .block(if settings.zen {
                 Block::new()
@@ -130,7 +135,7 @@ impl Spectrum {
             )
             .y_axis(
                 Axis::default()
-                    .title("dBFS".to_span().style(fg))
+                    .title(units)
                     .labels(vec![
                         Span::raw(settings.spectrum_lower_bound.to_string()).style(fg),
                         Span::raw(

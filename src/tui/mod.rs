@@ -121,7 +121,7 @@ impl Default for UI {
 }
 
 /// Mode of the [App]. Currently, only Player and Microphone are supported.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub enum Mode {
     #[default]
     Player,
@@ -136,6 +136,17 @@ impl Display for Mode {
             Mode::Player => write!(f, "Player"),
             Mode::Microphone => write!(f, "Microphone"),
             Mode::System => write!(f, "System"),
+        }
+    }
+}
+
+impl Mode {
+    /// Index into per-mode state, e.g. `WaveForm::windows`.
+    fn index(self) -> usize {
+        match self {
+            Mode::Player => 0,
+            Mode::Microphone => 1,
+            Mode::System => 2,
         }
     }
 }
@@ -647,8 +658,10 @@ impl App {
     }
 
     fn receive_audio_file(&mut self, audio_file: AudioFile) {
-        if audio_file.data.duration.as_secs_f64() < 15. {
-            self.waveform.window = audio_file.data.duration.as_secs() as usize;
+        if audio_file.data.duration.as_secs_f64() < 15.
+            && matches!(self.settings.mode, Mode::Player)
+        {
+            self.waveform.window = audio_file.data.duration.as_secs().max(1) as usize;
         }
         if let Err(err) = self
             .file_analyzer
@@ -872,6 +885,7 @@ impl App {
                     (PopupState::None, Event::Key(key)) => {
                         if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
                             self.player_command_tx.send(PlayerCommand::Quit)?;
+                            self.save_state();
                             return Ok(());
                         }
                         self.handle_input(key);
@@ -1234,18 +1248,9 @@ impl App {
                     //TODO: log sending error
                 }
             }
-            KeyCode::Char('1') => {
-                self.ui.show_window.toggle(ShowWindow::WAVEFORM);
-                self.save_state();
-            }
-            KeyCode::Char('2') => {
-                self.ui.show_window.toggle(ShowWindow::SPECTRUM);
-                self.save_state();
-            }
-            KeyCode::Char('3') => {
-                self.ui.show_window.toggle(ShowWindow::LOUDNESS);
-                self.save_state();
-            }
+            KeyCode::Char('1') => self.ui.show_window.toggle(ShowWindow::WAVEFORM),
+            KeyCode::Char('2') => self.ui.show_window.toggle(ShowWindow::SPECTRUM),
+            KeyCode::Char('3') => self.ui.show_window.toggle(ShowWindow::LOUDNESS),
             // this sends a test error
             // only in debug mode
             #[cfg(debug_assertions)]
@@ -1259,46 +1264,49 @@ impl App {
             }
             // change mode
             KeyCode::Char('m') => {
-                self.settings.mode = match self.settings.mode {
-                    Mode::Player => {
-                        self.reset_charts();
-                        Mode::Microphone
-                    }
+                let new_mode = match self.settings.mode {
+                    Mode::Player => Mode::Microphone,
                     #[cfg(target_os = "macos")]
                     Mode::Microphone => {
-                        self.reset_charts();
                         system_sound_capture::ensure_screen_capture_permission();
                         Mode::System
                     }
                     #[cfg(not(target_os = "macos"))]
-                    Mode::Microphone => {
-                        self.reset_charts();
-                        Mode::Player
-                    }
-                    Mode::System => {
-                        self.reset_charts();
-                        Mode::Player
-                    }
+                    Mode::Microphone => Mode::Player,
+                    Mode::System => Mode::Player,
                 };
-                self.save_state();
+                self.reset_charts();
+                self.set_mode(new_mode);
             }
             KeyCode::Char('t') => self.ui.popup_state = PopupState::InThemesList,
             KeyCode::Char('=' | '+') => {
+                let d = if matches!(key.code, KeyCode::Char('+')) {
+                    5
+                } else {
+                    1
+                };
                 self.waveform.timer.plus_sign = Some(Instant::now());
-                self.waveform.window = usize::max(self.waveform.window - 1, 1);
+                self.waveform.window = self.waveform.window.saturating_sub(d).max(1);
                 if matches!(self.settings.mode, Mode::Player) {
                     self.refresh_waveform();
                 }
                 self.ui.needs_render = true;
             }
             KeyCode::Char('-' | '_') => {
-                let bound = if let Some(file) = self.audio_file.as_ref() {
-                    file.data.duration.as_secs()
+                let d = if matches!(key.code, KeyCode::Char('_')) {
+                    5
                 } else {
-                    15
+                    1
+                };
+                let bound = match self.settings.mode {
+                    Mode::Player => self
+                        .audio_file
+                        .as_ref()
+                        .map_or(15, |file| file.data.duration.as_secs()),
+                    _ => 15,
                 };
                 self.waveform.timer.minus_sign = Some(Instant::now());
-                self.waveform.window = usize::min(self.waveform.window + 1, bound as usize);
+                self.waveform.window = usize::min(self.waveform.window + d, bound.max(1) as usize);
                 if matches!(self.settings.mode, Mode::Player) {
                     self.refresh_waveform();
                 }
@@ -1308,10 +1316,7 @@ impl App {
                 self.ui.popup_state = PopupState::InHelpMessage;
             }
             KeyCode::Char('i') => self.ui.popup_state = PopupState::InInfo,
-            KeyCode::Char('z') => {
-                self.settings.zen = !self.settings.zen;
-                self.save_state();
-            }
+            KeyCode::Char('z') => self.settings.zen = !self.settings.zen,
             KeyCode::Char('s') => self.ui.popup_state = PopupState::InSettings,
             _ => (),
         }
@@ -1455,12 +1460,22 @@ impl App {
 
             let state_file = config_path.join("state");
             let contents = format!(
-                "waveform={}\nspectrum={}\nloudness={}\nzen={}\nmode={}\n",
+                r#"
+waveform={}
+spectrum={}
+loudness={}
+zen={}
+mode={}
+spectrum_upper_bound={}
+spectrum_lower_bound={}
+"#,
                 self.ui.show_window.contains(ShowWindow::WAVEFORM),
                 self.ui.show_window.contains(ShowWindow::SPECTRUM),
                 self.ui.show_window.contains(ShowWindow::LOUDNESS),
                 self.settings.zen,
                 mode_str,
+                self.settings.spectrum_upper_bound,
+                self.settings.spectrum_lower_bound,
             );
 
             if let Err(err) = fs::write(&state_file, contents) {
@@ -1916,6 +1931,12 @@ impl App {
         self.lufs.0 = [-100.; 300];
     }
 
+    /// Switch the mode; each mode keeps its own waveform window.
+    fn set_mode(&mut self, mode: Mode) {
+        self.waveform.switch_window(self.settings.mode, mode);
+        self.settings.mode = mode;
+    }
+
     fn load_theme(&mut self, path: &PathBuf) -> Option<Theme> {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let current_theme = config_dir().unwrap().join("soundscope/current_theme");
@@ -2049,16 +2070,25 @@ impl App {
                     }
                 }
                 "mode" => {
-                    if startup_file_was_provided {
-                        self.settings.mode = Mode::Player;
-                        continue;
-                    }
-                    self.settings.mode = match val {
-                        "player" => Mode::Player,
-                        "microphone" => Mode::Microphone,
-                        "system" => Mode::System,
-                        _ => continue,
+                    let mode = if startup_file_was_provided {
+                        Mode::Player
+                    } else {
+                        match val {
+                            "player" => Mode::Player,
+                            "microphone" => Mode::Microphone,
+                            "system" => Mode::System,
+                            _ => continue,
+                        }
                     };
+                    self.set_mode(mode);
+                }
+                "spectrum_upper_bound" => {
+                    let b = val.parse::<f64>().unwrap_or(-18.);
+                    self.settings.spectrum_upper_bound = b;
+                }
+                "spectrum_lower_bound" => {
+                    let b = val.parse::<f64>().unwrap_or(-100.);
+                    self.settings.spectrum_lower_bound = b;
                 }
                 _ => {}
             }
@@ -2254,6 +2284,26 @@ mod tests {
         assert!(popup_area.width < area.width);
         assert!(popup_area.height < area.height);
         assert!(popup_area.y > area.y);
+    }
+
+    #[test]
+    /// Each mode must keep its own waveform window: switching modes
+    /// saves the current window and restores the one the target mode
+    /// had when it was last active.
+    fn test_mode_switch_keeps_per_mode_windows() {
+        let mut app = create_test_app();
+        assert_eq!(app.waveform.window, 15);
+
+        app.waveform.window = 40; // a big window set in player
+        app.set_mode(Mode::Microphone);
+        assert_eq!(app.waveform.window, 15);
+
+        app.waveform.window = 7;
+        app.set_mode(Mode::Player);
+        assert_eq!(app.waveform.window, 40);
+
+        app.set_mode(Mode::Microphone);
+        assert_eq!(app.waveform.window, 7);
     }
 
     #[test]
