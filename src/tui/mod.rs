@@ -160,7 +160,10 @@ pub struct Settings {
     zen: bool,
     spectrum_lower_bound: f64,
     spectrum_upper_bound: f64,
-    show_release_notes: bool,
+    /// Version whose release notes the user has already dismissed.
+    /// `None` when the user hasn't dismissed them yet (or when they come
+    /// from a state file written by an older version).
+    release_notes_seen_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -171,8 +174,23 @@ impl Default for Settings {
             zen: false,
             spectrum_lower_bound: -100.,
             spectrum_upper_bound: -18.0,
-            show_release_notes: true,
+            release_notes_seen_version: None,
         }
+    }
+}
+
+impl Settings {
+    /// Whether the release notes of the running version still need to be
+    /// shown. Compared against the crate version, so the notes are shown
+    /// again on the first launch after an update.
+    fn should_show_release_notes(&self) -> bool {
+        self.release_notes_seen_version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
+    }
+
+    /// Remember that the user has dismissed the release notes of the
+    /// running version.
+    fn mark_release_notes_seen(&mut self) {
+        self.release_notes_seen_version = Some(env!("CARGO_PKG_VERSION").to_owned());
     }
 }
 
@@ -735,7 +753,7 @@ impl App {
             terminal.draw(|f| self.draw(f))?;
         }
 
-        if self.settings.show_release_notes {
+        if self.settings.should_show_release_notes() {
             self.ui.popup_state = PopupState::InReleaseNotes;
         }
 
@@ -890,7 +908,7 @@ impl App {
                             self.ui.popup_state = PopupState::None;
                         }
                         if key.code == KeyCode::Enter {
-                            self.settings.show_release_notes = false;
+                            self.settings.mark_release_notes_seen();
                             self.ui.popup_state = PopupState::None;
                         }
                     }
@@ -1500,7 +1518,7 @@ zen={}
 mode={}
 spectrum_upper_bound={}
 spectrum_lower_bound={}
-show_release_notes={}
+release_notes_version={}
 "#,
                 self.ui.show_window.contains(ShowWindow::WAVEFORM),
                 self.ui.show_window.contains(ShowWindow::SPECTRUM),
@@ -1509,7 +1527,10 @@ show_release_notes={}
                 mode_str,
                 self.settings.spectrum_upper_bound,
                 self.settings.spectrum_lower_bound,
-                self.settings.show_release_notes,
+                self.settings
+                    .release_notes_seen_version
+                    .as_deref()
+                    .unwrap_or(""),
             );
 
             if let Err(err) = fs::write(&state_file, contents) {
@@ -1966,13 +1987,14 @@ show_release_notes={}
         let notes = "\n".to_owned() + include_str!("release_notes.txt") + "\n";
 
         // I just manually set width and height for each release note
-        let area = Self::get_popup_area_with_lenght(f.area(), 6 + 2, 52 + 2); // +2 for borders
+        let area = Self::get_popup_area_with_lenght(f.area(), 14 + 2, 49 + 2); // +2 for borders
         f.render_widget(Clear, area);
 
+        let title = format!("Release notes ({})", env!("CARGO_PKG_VERSION"));
         let paragraph = Paragraph::new(notes).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .title("Release notes (1.13)".to_line().style(hl))
+                .title(title.to_line().style(hl))
                 .title_bottom("Close ".to_span() + "(Esc)".to_span().style(hl))
                 .title_bottom(
                     ("Don't show again ".to_span() + "(Enter)".to_span().style(hl)).right_aligned(),
@@ -2152,10 +2174,9 @@ show_release_notes={}
                     let b = val.parse::<f64>().unwrap_or(-100.);
                     self.settings.spectrum_lower_bound = b;
                 }
-                "show_release_notes" => {
-                    if let Ok(enabled) = val.parse::<bool>() {
-                        self.settings.show_release_notes = enabled;
-                    }
+                "release_notes_version" => {
+                    self.settings.release_notes_seen_version =
+                        (!val.is_empty()).then(|| val.to_owned());
                 }
                 _ => {}
             }
@@ -2328,6 +2349,38 @@ mod tests {
 
         assert_eq!(app.ui.error_text, error_message);
         assert!(app.ui.error_timer.is_some());
+    }
+
+    #[test]
+    fn test_release_notes_shown_again_on_new_version() {
+        let mut app = create_test_app();
+        // no state file yet: the notes must be shown
+        assert!(app.settings.should_show_release_notes());
+
+        let path =
+            std::env::temp_dir().join(format!("soundscope_state_test_{}", std::process::id()));
+
+        // the user dismissed the notes of an older version: an update
+        // must bring them back
+        fs::write(&path, "release_notes_version=0.0.0\n").unwrap();
+        app.load_state(&path, false);
+        assert!(app.settings.should_show_release_notes());
+
+        // the notes of the running version were dismissed: stay quiet
+        fs::write(
+            &path,
+            format!("release_notes_version={}\n", env!("CARGO_PKG_VERSION")),
+        )
+        .unwrap();
+        app.load_state(&path, false);
+        assert!(!app.settings.should_show_release_notes());
+
+        // pressing Enter marks the current version as seen
+        app.settings.release_notes_seen_version = None;
+        app.settings.mark_release_notes_seen();
+        assert!(!app.settings.should_show_release_notes());
+
+        fs::remove_file(&path).ok();
     }
 
     #[test]

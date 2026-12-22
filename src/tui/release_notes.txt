@@ -1,4 +1,12 @@
-• Added settings. You can open them by pressing 's'.
+• Added settings. Press 's' to open them.
   More settings to come in future updates!
 • Waveform window can be now greater than 15s
   (only in Player mode).
+• Shift +/- now changes the waveform window
+  by 5 seconds.
+• Every mode now keeps its own waveform window.
+• Theme creators: new [themes_list], [info] and
+  [settings] sections in custom themes.
+• Fixed waveform not showing up at startup if
+  a file was passed as an argument.
+• Fixed charts lagging behind on long playback.
