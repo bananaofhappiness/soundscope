@@ -1,0 +1,4 @@
+• Added settings. You can open them by pressing 's'.
+  More settings to come in future updates!
+• Waveform window can be now greater than 15s
+  (only in Player mode).

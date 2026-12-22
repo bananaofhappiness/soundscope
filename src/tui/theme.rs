@@ -9,12 +9,13 @@ pub struct Theme {
     pub waveform: WaveformTheme,
     pub spectrum: SpectrumTheme,
     pub loudness: LufsTheme,
-    pub devices: ListTheme,
-    pub themes_list: ListTheme,
-    pub settings: ListTheme,
+    pub devices: BasicTheme,
+    pub themes_list: BasicTheme,
+    pub settings: BasicTheme,
     pub explorer: ExplorerTheme,
     pub error: ErrorTheme,
-    pub help: HelpMessageTheme,
+    pub help: BasicTheme,
+    pub info: BasicTheme,
 }
 
 /// Uses [fill] to conviniently fill all fields of a struct.
@@ -117,6 +118,13 @@ impl Theme {
             borders <- fg,
             highlight <- hl,
         );
+
+        fill_fields!(self.info.
+            background <- bg,
+            foreground <- fg,
+            borders <- fg,
+            highlight <- hl,
+        );
     }
 }
 
@@ -192,15 +200,6 @@ pub struct LufsTheme {
     pub highlight: Option<Color>,
 }
 
-/// Used to define the theme for the devices list.
-#[derive(Debug, Deserialize, Default)]
-pub struct ListTheme {
-    pub background: Option<Color>,
-    pub foreground: Option<Color>,
-    pub borders: Option<Color>,
-    pub highlight: Option<Color>,
-}
-
 /// Used to define the theme for the explorer.
 #[derive(Debug, Deserialize, Default)]
 pub struct ExplorerTheme {
@@ -230,9 +229,9 @@ impl Default for ErrorTheme {
     }
 }
 
-/// Used to define the theme for the devices list.
+/// Used to define basic attributes of a theme: `background`, `foreground`, `borders` and `highlight`.
 #[derive(Debug, Deserialize, Default)]
-pub struct HelpMessageTheme {
+pub struct BasicTheme {
     pub background: Option<Color>,
     pub foreground: Option<Color>,
     pub borders: Option<Color>,
@@ -246,12 +245,13 @@ fn test_fill_macro() {
         waveform: WaveformTheme::default(),
         spectrum: SpectrumTheme::default(),
         loudness: LufsTheme::default(),
-        devices: ListTheme::default(),
-        themes_list: ListTheme::default(),
-        settings: ListTheme::default(),
+        devices: BasicTheme::default(),
+        themes_list: BasicTheme::default(),
+        settings: BasicTheme::default(),
         explorer: ExplorerTheme::default(),
         error: ErrorTheme::default(),
-        help: HelpMessageTheme::default(),
+        help: BasicTheme::default(),
+        info: BasicTheme::default(),
     };
     theme.global.foreground = Color::LightCyan;
     theme.global.background = Color::Magenta;

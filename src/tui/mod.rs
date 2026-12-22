@@ -61,13 +61,14 @@ const SUPPORTED_FORMATS: [&str; 22] = [
 ];
 
 enum PopupState {
+    None,
     InExplorer,
     InDeviceList,
     InThemesList,
     InHelpMessage,
     InInfo,
     InSettings,
-    None,
+    InReleaseNotes,
 }
 
 bitflags::bitflags! {
@@ -159,6 +160,7 @@ pub struct Settings {
     zen: bool,
     spectrum_lower_bound: f64,
     spectrum_upper_bound: f64,
+    show_release_notes: bool,
 }
 
 impl Default for Settings {
@@ -169,6 +171,7 @@ impl Default for Settings {
             zen: false,
             spectrum_lower_bound: -100.,
             spectrum_upper_bound: -18.0,
+            show_release_notes: true,
         }
     }
 }
@@ -447,21 +450,12 @@ impl App {
                 f.render_widget(Clear, area);
                 f.render_widget_ref(self.explorer.widget(), area);
             }
-            PopupState::InDeviceList => {
-                self.render_devices_list(f);
-            }
-            PopupState::InThemesList => {
-                self.render_themes_list(f);
-            }
-            PopupState::InHelpMessage => {
-                self.render_help_message(f);
-            }
-            PopupState::InInfo => {
-                self.render_info(f);
-            }
-            PopupState::InSettings => {
-                self.render_settings(f);
-            }
+            PopupState::InDeviceList => self.render_devices_list(f),
+            PopupState::InThemesList => self.render_themes_list(f),
+            PopupState::InHelpMessage => self.render_help_message(f),
+            PopupState::InInfo => self.render_info(f),
+            PopupState::InSettings => self.render_settings(f),
+            PopupState::InReleaseNotes => self.show_release_notes(f),
             PopupState::None => (),
         }
     }
@@ -743,6 +737,10 @@ impl App {
             terminal.draw(|f| self.draw(f))?;
         }
 
+        if self.settings.show_release_notes {
+            self.ui.popup_state = PopupState::InReleaseNotes;
+        }
+
         loop {
             std::thread::sleep(Duration::from_millis(8));
             self.ui.needs_render = false;
@@ -871,6 +869,7 @@ impl App {
                     (PopupState::InHelpMessage, Event::Key(key)) => {
                         if key.code == KeyCode::Char('q')
                             || key.code == KeyCode::Char('h')
+                            || key.code == KeyCode::Esc
                             || key.code == KeyCode::F(1)
                         {
                             self.ui.popup_state = PopupState::None;
@@ -878,12 +877,21 @@ impl App {
                         self.ui.needs_render = true;
                     }
                     (PopupState::InInfo, Event::Key(key)) => {
-                        if key.code == KeyCode::Char('q') {
+                        if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
                             self.ui.popup_state = PopupState::None;
                         }
                         self.ui.needs_render = true;
                     }
                     (PopupState::InSettings, Event::Key(key)) => self.handle_settings_input(key),
+                    (PopupState::InReleaseNotes, Event::Key(key)) => {
+                        if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
+                            self.ui.popup_state = PopupState::None;
+                        }
+                        if key.code == KeyCode::Enter {
+                            self.settings.show_release_notes = false;
+                            self.ui.popup_state = PopupState::None;
+                        }
+                    }
                     (PopupState::None, Event::Key(key)) => {
                         if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
                             self.player_command_tx.send(PlayerCommand::Quit)?;
@@ -1472,14 +1480,14 @@ impl App {
 
             let state_file = config_path.join("state");
             let contents = format!(
-                r#"
-waveform={}
+                r#"waveform={}
 spectrum={}
 loudness={}
 zen={}
 mode={}
 spectrum_upper_bound={}
 spectrum_lower_bound={}
+show_release_notes={}
 "#,
                 self.ui.show_window.contains(ShowWindow::WAVEFORM),
                 self.ui.show_window.contains(ShowWindow::SPECTRUM),
@@ -1488,6 +1496,7 @@ spectrum_lower_bound={}
                 mode_str,
                 self.settings.spectrum_upper_bound,
                 self.settings.spectrum_lower_bound,
+                self.settings.show_release_notes,
             );
 
             if let Err(err) = fs::write(&state_file, contents) {
@@ -1787,10 +1796,10 @@ spectrum_lower_bound={}
 
     fn render_info(&self, f: &mut Frame) {
         let s = Style::default()
-            .fg(self.ui.theme.help.foreground.unwrap())
-            .bg(self.ui.theme.help.background.unwrap());
-        let bd = s.fg(self.ui.theme.help.borders.unwrap());
-        let hl = s.fg(self.ui.theme.help.highlight.unwrap());
+            .fg(self.ui.theme.info.foreground.unwrap())
+            .bg(self.ui.theme.info.background.unwrap());
+        let bd = s.fg(self.ui.theme.info.borders.unwrap());
+        let hl = s.fg(self.ui.theme.info.highlight.unwrap());
 
         let (field_name, name, sample_rate, channels) = match self.settings.mode {
             Mode::Microphone => {
@@ -1931,6 +1940,34 @@ spectrum_lower_bound={}
         );
 
         f.render_widget(table, area);
+    }
+
+    fn show_release_notes(&mut self, f: &mut Frame) {
+        // what is this auto-formatting? (╥‸╥)
+        let s = Style::default().fg(self.ui.theme.global.foreground).bg(self
+            .ui
+            .theme
+            .global
+            .background);
+        let hl = s.fg(self.ui.theme.global.highlight.unwrap());
+        let notes = "\n".to_owned() + include_str!("release_notes.txt") + "\n";
+
+        // I just manually set width and height for each release note
+        let area = Self::get_popup_area_with_lenght(f.area(), 6 + 2, 52 + 2); // +2 for borders
+        f.render_widget(Clear, area);
+
+        let paragraph = Paragraph::new(notes).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .title("Release notes (1.13)".to_line().style(hl))
+                .title_bottom("Close ".to_span() + "(Esc)".to_span().style(hl))
+                .title_bottom(
+                    ("Don't show again ".to_span() + "(Enter)".to_span().style(hl)).right_aligned(),
+                )
+                .style(s),
+        );
+
+        f.render_widget(paragraph, area);
     }
 
     fn reset_charts(&mut self) {
@@ -2101,6 +2138,11 @@ spectrum_lower_bound={}
                 "spectrum_lower_bound" => {
                     let b = val.parse::<f64>().unwrap_or(-100.);
                     self.settings.spectrum_lower_bound = b;
+                }
+                "show_release_notes" => {
+                    if let Ok(enabled) = val.parse::<bool>() {
+                        self.settings.show_release_notes = enabled;
+                    }
                 }
                 _ => {}
             }
