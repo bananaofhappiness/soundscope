@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.13.0] - 2026-12-22
+
+### Added
+- **Added** settings. Press `s` to open them. For now you can adjust the spectrum bounds there — more settings to come in future updates!
+- **Added** a release notes pop-up that shows what's new on the first launch after an update. Press `Enter` to dismiss it until the next update.
+- **Added** support for waveform windows greater than 15 seconds in Player mode, so you can now zoom out to see the whole track at once.
+- **Added** per-mode waveform windows: Player, Microphone and System modes each remember the window size you left them with.
+
+### Changes
+- `+`/`-` with `Shift` now resizes the waveform window by 5 seconds; without `Shift` it still resizes by 1 second.
+- Spectrum bounds and the release notes preference are now preserved between sessions.
+- The spectrum in Player mode is now normalized to -14 dBFS instead of -13 (a common streaming loudness standard).
+- New `[themes_list]`, `[info]` and `[settings]` sections for custom themes.
+
+### Fixes
+- **Fixed** waveform not showing up at startup if a file was passed as a command-line argument.
+- **Fixed** charts lagging further and further behind playback over time.
+- **Fixed** the remaining waveform jitter in Player mode.
+
+---
+
 ## [1.12.0] - 2026-11-24
 
 ### Added

@@ -1,12 +1,5 @@
 /target
-*.mp3
-*.wav
-*/*.mp3
-*/*.wav
-*.m4a
-*/*.m4a
+**.mp3
+**.wav
+**.m4a
 .DS_Store
-# Added by goreleaser init:
-dist/
-.intentionally-empty-file.o
-target/

@@ -134,34 +134,28 @@ impl Analyzer {
             return;
         }
 
-        // the absolute index of samples[0]; bin boundaries are absolute
-        // (every sample at index bin_size - 1, 2*bin_size - 1, ... closes a
-        // bin), so the same samples form the same bin in every frame
+        let mut store = |i: usize, (min, max): (f32, f32)| {
+            // a bin that no longer fits into `waveform` (the window is
+            // slightly longer than bins * bin_size) is dropped, same as
+            // the trailing partial bin
+            if i < bins {
+                let x = i as f64;
+                waveform[i * 2] = (x, min as f64);
+                waveform[i * 2 + 1] = (x, max as f64);
+            }
+        };
+
+        // We can actually use % once here to calculate the head
+        // (absolute index of a first sample) and then use chunks_exact.
+        // It is better than calculating % on each iteration.
+        let head = bin_size - window_start % bin_size;
         let mut bin_index: usize = 0;
-        let mut min = f32::MAX;
-        let mut max = f32::MIN;
+        store(bin_index, fold_envelope(&samples[..head]));
+        bin_index += 1;
 
-        for (absolute_index, &sample) in (window_start..).zip(samples) {
-            if sample > max {
-                max = sample;
-            }
-            if sample < min {
-                min = sample;
-            }
-
-            if absolute_index % bin_size == bin_size - 1 {
-                // a bin that no longer fits into `waveform` (the window is
-                // slightly longer than bins * bin_size) is dropped, same as
-                // the trailing partial bin
-                if bin_index < bins {
-                    let x = bin_index as f64;
-                    waveform[bin_index * 2] = (x, min as f64);
-                    waveform[bin_index * 2 + 1] = (x, max as f64);
-                }
-                bin_index += 1;
-                min = f32::MAX;
-                max = f32::MIN;
-            }
+        for chunk in samples[head..].chunks_exact(bin_size) {
+            store(bin_index, fold_envelope(chunk));
+            bin_index += 1;
         }
 
         // blank out bins that did not get enough samples so that stale
@@ -221,6 +215,101 @@ impl Analyzer {
         }
 
         analyzer.loudness_global().ok()
+    }
+}
+
+/// Folds a chunk of samples into (min, max). Branchless, so the loop
+/// vectorizes.
+#[inline]
+fn fold_envelope(chunk: &[f32]) -> (f32, f32) {
+    let mut min = f32::MAX;
+    let mut max = f32::MIN;
+    for &sample in chunk {
+        min = min.min(sample);
+        max = max.max(sample);
+    }
+    (min, max)
+}
+
+/// Min/max envelope of an entire sample buffer: one (min, max) pair per
+/// block of `BLOCK_SIZE` samples. Blocks are aligned to absolute sample
+/// indices (block k covers [k * `BLOCK_SIZE`, (k + 1) * `BLOCK_SIZE`)), so the
+/// same samples always land in the same block.
+pub struct WaveformEnvelope {
+    mins: Vec<f32>,
+    maxs: Vec<f32>,
+}
+
+impl WaveformEnvelope {
+    pub const BLOCK_SIZE: usize = 64;
+
+    pub fn new(samples: &[f32]) -> Self {
+        let blocks = samples.len().div_ceil(Self::BLOCK_SIZE);
+        let mut mins = Vec::with_capacity(blocks);
+        let mut maxs = Vec::with_capacity(blocks);
+        for chunk in samples.chunks(Self::BLOCK_SIZE) {
+            let (min, max) = fold_envelope(chunk);
+            mins.push(min);
+            maxs.push(max);
+        }
+        Self { mins, maxs }
+    }
+
+    /// Whether a window with `bin_size` samples per display bin should be
+    /// served from the envelope: a bin must span at least two whole blocks,
+    /// otherwise neighboring bins would share blocks.
+    pub fn suits(bin_size: usize) -> bool {
+        bin_size >= Self::BLOCK_SIZE * 2
+    }
+
+    /// Fill `waveform` with the envelope of absolute samples `[start, end)`.
+    /// Every bin covers a whole number of blocks and shows their exact
+    /// min/max; the range is snapped outward to whole blocks.
+    pub fn fill_bins(&self, waveform: &mut [(f64, f64)], start: usize, end: usize) {
+        let bins = waveform.len() / 2;
+        if bins == 0 {
+            return;
+        }
+        let blocks = self.mins.len();
+        if blocks == 0 {
+            for i in 0..bins {
+                let x = i as f64;
+                waveform[i * 2] = (x, 0.);
+                waveform[i * 2 + 1] = (x, 0.);
+            }
+            return;
+        }
+
+        let b = Self::BLOCK_SIZE;
+        // bin width in blocks, derived from the window length: constant
+        // while the window and the terminal width are fixed
+        let per_bin = end.saturating_sub(start).div_ceil(b).div_ceil(bins).max(1);
+        // the bin boundary at or before the window start: the picture
+        // scrolls one bin at a time as the window crosses boundaries
+        let base = start / b / per_bin * per_bin;
+
+        for i in 0..bins {
+            let x = i as f64;
+            let a = base + i * per_bin;
+            let z = (a + per_bin).min(blocks);
+            if a >= z {
+                // past the end of the buffer: blank the bin, like
+                // `get_waveform`
+                waveform[i * 2] = (x, 0.);
+                waveform[i * 2 + 1] = (x, 0.);
+                continue;
+            }
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for &m in &self.mins[a..z] {
+                lo = lo.min(m);
+            }
+            for &m in &self.maxs[a..z] {
+                hi = hi.max(m);
+            }
+            waveform[i * 2] = (x, lo as f64);
+            waveform[i * 2 + 1] = (x, hi as f64);
+        }
     }
 }
 
@@ -559,6 +648,140 @@ mod tests {
                 assert!(y == 0. || y == 0.25, "no stale values (len = {len})");
             }
         }
+    }
+
+    #[test]
+    /// Every bin must show the exact min/max of the whole blocks it covers,
+    /// with x = bin index, for a window that is not aligned to block
+    /// boundaries.
+    fn test_envelope_exact() {
+        let sample_at = |abs: usize| ((abs * 7) % 13) as f32 - 6.0;
+        let samples: Vec<f32> = (0..4096).map(sample_at).collect();
+        let envelope = WaveformEnvelope::new(&samples);
+
+        let bins = 20;
+        let mut waveform = vec![(f64::NAN, f64::NAN); bins * 2];
+        let (start, end) = (100, 2000);
+        envelope.fill_bins(&mut waveform, start, end);
+
+        let b = WaveformEnvelope::BLOCK_SIZE;
+        let per_bin = (end - start).div_ceil(b).div_ceil(bins);
+        let base = start / b / per_bin * per_bin;
+
+        for i in 0..bins {
+            let a = (base + i * per_bin) * b;
+            let z = ((base + (i + 1) * per_bin) * b).min(samples.len());
+            let expected_min = (a..z).map(sample_at).fold(f32::MAX, f32::min) as f64;
+            let expected_max = (a..z).map(sample_at).fold(f32::MIN, f32::max) as f64;
+            assert_eq!(waveform[i * 2], (i as f64, expected_min));
+            assert_eq!(waveform[i * 2 + 1], (i as f64, expected_max));
+        }
+    }
+
+    #[test]
+    /// For a window aligned to block boundaries whose bins cover a whole
+    /// number of blocks, the envelope must agree with the direct scan.
+    fn test_envelope_matches_get_waveform() {
+        let sample_at = |abs: usize| ((abs * 7) % 13) as f32 - 6.0;
+        let samples: Vec<f32> = (0..4096).map(sample_at).collect();
+        let envelope = WaveformEnvelope::new(&samples);
+
+        let bins = 16;
+        // bin_size = 128 = 2 blocks, window aligned to blocks
+        let win = bins * 2 * WaveformEnvelope::BLOCK_SIZE;
+        let mut direct = vec![(f64::NAN, f64::NAN); bins * 2];
+        Analyzer::get_waveform(&samples[..win], &mut direct, 0);
+        let mut from_envelope = vec![(f64::NAN, f64::NAN); bins * 2];
+        envelope.fill_bins(&mut from_envelope, 0, win);
+
+        assert_eq!(direct, from_envelope);
+    }
+
+    #[test]
+    /// Sliding the window by less than a bin width must not change the
+    /// output, and sliding it by a full bin width must shift the bins by
+    /// exactly one position: bin boundaries are anchored to absolute
+    /// multiples of the bin width, so the picture never flickers while
+    /// the window slides.
+    fn test_envelope_stable_under_sub_bin_slide() {
+        let sample_at = |abs: usize| ((abs * 7) % 13) as f32 - 6.0;
+        let samples: Vec<f32> = (0..4096).map(sample_at).collect();
+        let envelope = WaveformEnvelope::new(&samples);
+
+        // window of 2048 samples over 20 bins: bin width = 2 blocks = 128
+        // samples
+        let mut a = vec![(f64::NAN, f64::NAN); 40];
+        let mut b = vec![(f64::NAN, f64::NAN); 40];
+        envelope.fill_bins(&mut a, 0, 2048);
+        // 100 < 128: still inside the first bin, nothing must change
+        envelope.fill_bins(&mut b, 100, 2148);
+        assert_eq!(a, b);
+
+        // a full bin width: the content shifts by exactly one bin (x is
+        // the column index, so only the envelope values shift)
+        envelope.fill_bins(&mut b, 128, 2176);
+        for i in 0..19 {
+            assert_eq!(b[i * 2].1, a[(i + 1) * 2].1);
+            assert_eq!(b[i * 2 + 1].1, a[(i + 1) * 2 + 1].1);
+        }
+    }
+
+    #[test]
+    /// A window that extends past the end of the buffer must blank the
+    /// trailing bins instead of leaving stale values behind.
+    fn test_envelope_window_past_end() {
+        let samples = vec![0.5_f32; 1000];
+        let envelope = WaveformEnvelope::new(&samples);
+
+        let bins = 20;
+        let mut waveform = vec![(-1., -1.); bins * 2];
+        envelope.fill_bins(&mut waveform, 0, 10_000);
+        // 1000 samples = 16 blocks; a 10000-sample window over 20 bins
+        // gives 8 blocks per bin, so only bins 0 and 1 carry data, the
+        // rest must be blanked
+        for (i, &(x, y)) in waveform.iter().enumerate() {
+            assert_eq!(x, (i / 2) as f64);
+            if i / 2 < 2 {
+                assert_eq!(y, 0.5);
+            } else {
+                assert_eq!(y, 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn test_envelope_suits() {
+        assert!(WaveformEnvelope::suits(usize::MAX));
+        assert!(WaveformEnvelope::suits(128));
+        assert!(!WaveformEnvelope::suits(127));
+        assert!(!WaveformEnvelope::suits(0));
+    }
+
+    #[test]
+    #[ignore = "benchmark: cargo test --release -- --ignored --nocapture bench_envelope"]
+    /// Compares the cost of serving a 100 s stereo 44.1 kHz window
+    /// (the case that used to lag) via the precomputed envelope vs a direct
+    /// scan.
+    fn bench_envelope_vs_direct_scan() {
+        let win = 100 * 44100 * 2;
+        let samples: Vec<f32> = (0..win).map(|i| (i as f32 * 0.001).sin() * 0.5).collect();
+        let envelope = WaveformEnvelope::new(&samples);
+        let mut waveform = vec![(0., 0.); 300 * 2];
+
+        let direct = std::time::Instant::now();
+        for _ in 0..100 {
+            Analyzer::get_waveform(&samples, &mut waveform, 0);
+        }
+        let direct = direct.elapsed();
+
+        let via_envelope = std::time::Instant::now();
+        for _ in 0..100 {
+            envelope.fill_bins(&mut waveform, 0, win);
+        }
+        let via_envelope = via_envelope.elapsed();
+
+        println!("100 windows of 100 s: direct scan {direct:?}, envelope {via_envelope:?}");
+        assert!(via_envelope < direct);
     }
 
     #[test]

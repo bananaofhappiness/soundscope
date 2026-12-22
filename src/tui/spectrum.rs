@@ -7,14 +7,11 @@ use ratatui::{
     widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType},
 };
 
-pub const SPECTRUM_TARGET_DBFS: f32 = -13.0;
-pub const SPECTRUM_LOWER_BOUND: f64 = -100.0;
-pub const SPECTRUM_UPPER_BOUND: f64 = -18.0;
+pub const SPECTRUM_TARGET_DBFS: f32 = -14.0;
 
-use crate::tui::theme::SpectrumTheme;
+use crate::tui::{Mode, Settings, theme::SpectrumTheme};
 
-/// Spectrum
-///  data for the UI.
+/// Spectrum data for the UI.
 pub struct Spectrum {
     pub mid_freq: Vec<(f64, f64)>,
     pub side_freq: Vec<(f64, f64)>,
@@ -37,7 +34,13 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &SpectrumTheme, zen: &bool) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &SpectrumTheme,
+        settings: &Settings,
+    ) {
         let s = Style::default().bg(theme.background.unwrap());
         let fg = s.fg(theme.axes_labels.unwrap());
         let ax = s.fg(theme.axes.unwrap());
@@ -77,18 +80,24 @@ impl Spectrum {
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Area)
                 .style(mf)
-                .fill_to_y(SPECTRUM_LOWER_BOUND)
+                .fill_to_y(settings.spectrum_lower_bound)
                 .data(&mid_freq_normalized),
             Dataset::default()
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Area)
                 .style(sf)
-                .fill_to_y(SPECTRUM_LOWER_BOUND)
+                .fill_to_y(settings.spectrum_lower_bound)
                 .data(&side_freq_normalized),
         ];
 
+        let units = if matches!(settings.mode, Mode::Player) {
+            "dBFS (norm.)".to_span().style(fg)
+        } else {
+            "dBFS".to_span().style(fg)
+        };
+
         let chart = Chart::new(datasets)
-            .block(if *zen {
+            .block(if settings.zen {
                 Block::new()
             } else {
                 Block::bordered()
@@ -126,17 +135,20 @@ impl Spectrum {
             )
             .y_axis(
                 Axis::default()
-                    .title("dBFS".to_span().style(fg))
+                    .title(units)
                     .labels(vec![
-                        Span::raw(SPECTRUM_LOWER_BOUND.to_string()).style(fg),
+                        Span::raw(settings.spectrum_lower_bound.to_string()).style(fg),
                         Span::raw(
-                            ((SPECTRUM_UPPER_BOUND + SPECTRUM_LOWER_BOUND) / 2f64).to_string(),
+                            ((settings.spectrum_upper_bound + settings.spectrum_lower_bound)
+                                / 2f64)
+                                .round()
+                                .to_string(),
                         )
                         .style(fg),
-                        Span::raw(SPECTRUM_UPPER_BOUND.to_string()).style(fg),
+                        Span::raw(settings.spectrum_upper_bound.to_string()).style(fg),
                     ])
                     .style(ax)
-                    .bounds([SPECTRUM_LOWER_BOUND, SPECTRUM_UPPER_BOUND]),
+                    .bounds([settings.spectrum_lower_bound, settings.spectrum_upper_bound]),
             )
             .style(s);
 

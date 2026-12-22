@@ -147,6 +147,12 @@ foreground = "Yellow"
 borders = "Yellow"
 highlight = "LightRed"
 
+[themes_list]
+background = "Black"
+foreground = "Yellow"
+borders = "Yellow"
+highlight = "LightRed"
+
 [explorer]
 background = "Black"
 borders = "Yellow"
@@ -161,6 +167,18 @@ foreground = "LightRed"
 borders = "LightRed"
 
 [help]
+background = "Black"
+foreground = "Yellow"
+borders = "Yellow"
+highlight = "LightRed"
+
+[info]
+background = "Black"
+foreground = "Yellow"
+borders = "Yellow"
+highlight = "LightRed"
+
+[settings]
 background = "Black"
 foreground = "Yellow"
 borders = "Yellow"

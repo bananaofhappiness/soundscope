@@ -11,7 +11,7 @@ use ratatui::{
 
 use crate::{
     audio_player::AudioData,
-    tui::{Mode, fmt_time, theme::WaveformTheme},
+    tui::{Mode, Settings, fmt_time, theme::WaveformTheme},
 };
 
 pub struct Timer {
@@ -25,10 +25,21 @@ pub struct Timer {
 /// Waveform data for the UI.
 pub struct WaveForm {
     pub window: usize, // in seconds
+    /// Window of each mode, `window` mirrors the active mode's slot.
+    pub windows: [usize; 3],
     pub device_name: String,
     pub timer: Timer,
     pub waveform: Vec<(f64, f64)>,
     pub playhead: usize,
+    // a fix for the waveform staying blank at startup if a file was provided as an argument
+    pub needs_refill: bool,
+}
+
+impl WaveForm {
+    pub fn switch_window(&mut self, from: Mode, to: Mode) {
+        self.windows[from.index()] = self.window;
+        self.window = self.windows[to.index()];
+    }
 }
 
 impl WaveForm {
@@ -38,20 +49,20 @@ impl WaveForm {
         area: Rect,
         theme: &WaveformTheme,
         audio_data: Option<&AudioData>,
-        mode: &Mode,
-        zen: &bool,
+        settings: &Settings,
     ) {
         // Match the number of waveform bins to the number of dot columns of the chart.
         // Multiply waveform area width by 2 since Braille gives 2 dot columns per cell.
         // Substract 2 becasue the bordered block takes 2 cells (left and right borders).
         // In zen mode there's no bordered block.
-        let dots = if !*zen {
+        let dots = if !settings.zen {
             usize::from(area.width.saturating_sub(2)) * 2
         } else {
             area.width as usize * 2
         };
         if dots >= 2 && self.waveform.len() != dots * 2 {
             self.waveform = vec![(0., 0.); dots * 2];
+            self.needs_refill = true;
         }
         let bins = self.waveform.len() / 2;
         let x_max = bins.saturating_sub(1).max(1) as f64;
@@ -69,10 +80,9 @@ impl WaveForm {
         let sample_rate = audio_data.map_or(44100, |d| d.sample_rate);
         let duration = audio_data.map_or(Duration::ZERO, |d| d.duration);
 
-        let playhead_chart = if !matches!(mode, Mode::Player) {
+        let playhead_chart = if !matches!(settings.mode, Mode::Player) {
             [(-1., -1.), (-1., -1.)]
         } else {
-            // just copy-pasted from tui/mod.rs:959
             let pos_in_sec = self.playhead as f32 / sample_rate as f32;
             enum Pos {
                 AtBeginning,
@@ -105,7 +115,7 @@ impl WaveForm {
 
         // get current playback time in seconds
         let playhead_ms = (self.playhead as f64 / sample_rate as f64 * 1000.) as u64;
-        let (current_time, total_duration) = match mode {
+        let (current_time, total_duration) = match settings.mode {
             Mode::Player => match audio_data {
                 Some(data) => (
                     fmt_time(playhead_ms / 1000),
@@ -134,8 +144,8 @@ impl WaveForm {
 
         // render chart
         let title = audio_data.map_or("", |data| data.title.as_str());
-        let mode_text = mode.to_span().style(lb);
-        let upper_right_title = match mode {
+        let mode_text = settings.mode.to_span().style(lb);
+        let upper_right_title = match settings.mode {
             Mode::Microphone => Line::from(vec![
                 "d".bold().style(hl),
                 "evice: ".to_span().style(lb),
@@ -157,7 +167,7 @@ impl WaveForm {
         // let x_min = 15000. - (self.window as usize * 1000) as f64 ;
         // build the chart widget
         let chart = Chart::new(datasets)
-            .block(if *zen {
+            .block(if settings.zen {
                 Block::new()
             } else {
                 Block::bordered()
@@ -219,6 +229,7 @@ impl Default for WaveForm {
             waveform: vec![(0., 0.); 1000],
             playhead: 0,
             window: 15,
+            windows: [15; 3],
             device_name: String::new(),
             timer: Timer {
                 left_arrow: None,
@@ -226,6 +237,7 @@ impl Default for WaveForm {
                 plus_sign: None,
                 minus_sign: None,
             },
+            needs_refill: false,
         }
     }
 }
