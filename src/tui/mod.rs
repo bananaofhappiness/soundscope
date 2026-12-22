@@ -727,8 +727,6 @@ impl App {
             ));
         }
 
-        terminal.draw(|f| self.draw(f))?;
-
         // blocking audio file receiver
         // blocking to ensure that audio file is loaded
         // before we render TUI, so that waveform is rendered correctly
@@ -740,6 +738,8 @@ impl App {
         if self.settings.show_release_notes {
             self.ui.popup_state = PopupState::InReleaseNotes;
         }
+
+        terminal.draw(|f| self.draw(f))?;
 
         loop {
             std::thread::sleep(Duration::from_millis(8));
@@ -763,6 +763,8 @@ impl App {
                     self.ui.needs_render = true; // Always render in microphone mode
                 }
             }
+
+            self.refill_blanked_waveform();
 
             // check if flashing controls need update (timers)
             let t = 100; // flash duration in ms
@@ -1127,6 +1129,17 @@ impl App {
             .map_or(1, |file| file.channels() as usize);
         let pos = self.waveform.playhead * channels;
         self.update_waveform_data(pos);
+    }
+
+    fn refill_blanked_waveform(&mut self) {
+        if !self.waveform.needs_refill {
+            return;
+        }
+        self.waveform.needs_refill = false;
+        if matches!(self.settings.mode, Mode::Player) && self.audio_file.is_some() {
+            self.refresh_waveform();
+            self.ui.needs_render = true;
+        }
     }
 
     fn analyze_audio_file_samples(&mut self, raw_pos: usize) {
@@ -2503,6 +2516,49 @@ mod tests {
         // and the channel must be left empty, so nothing keeps advancing the
         // charts after a pause
         assert_eq!(app.drain_playback_position(), None);
+    }
+
+    #[test]
+    /// Reproduces the startup bug: a file provided via CLI is loaded before
+    /// the first render, but the waveform bins are only allocated (blanked)
+    /// by `render`, so the data must be refilled afterwards, otherwise the
+    /// waveform stays empty until some user event triggers a re-render.
+    fn test_refill_blanked_waveform() {
+        let mut app = create_test_app();
+        app.settings.mode = Mode::Player;
+
+        let (tx, _rx) = channel::unbounded();
+        let mut audio_file = AudioFile::new(tx);
+        audio_file.data = Arc::new(crate::audio_player::AudioData {
+            title: "test".to_string(),
+            samples: (0..44100 * 2)
+                .map(|i| (i as f32 / 100. * 0.9).sin())
+                .collect(),
+            mid_samples: Vec::new(),
+            side_samples: Vec::new(),
+            sample_rate: 44100,
+            duration: Duration::from_secs(1),
+            channels: symphonia::core::audio::Channels::FRONT_LEFT
+                | symphonia::core::audio::Channels::FRONT_RIGHT,
+        });
+        app.reset_charts(); // what `select_audio_file` does first
+        app.receive_audio_file(audio_file);
+
+        // `receive_audio_file` cannot fill the bins yet: `reset_charts` (from
+        // `select_audio_file`) cleared them, and they are only sized by
+        // `render`, so `update_waveform_data` is a no-op on an empty buffer
+        assert!(app.waveform.waveform.is_empty());
+
+        // simulate what the first render does: allocate the bins, blanked
+        app.waveform.waveform = vec![(0., 0.); 200];
+        app.waveform.needs_refill = true;
+
+        app.refill_blanked_waveform();
+
+        assert!(!app.waveform.needs_refill);
+        assert!(app.ui.needs_render);
+        // the bins now hold the actual min/max envelope of the samples
+        assert!(app.waveform.waveform.iter().any(|&(_, v)| v != 0.));
     }
 
     /// Finds the highest peak of the mid spectrum and checks that it is near 500 Hz.

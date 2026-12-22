@@ -31,6 +31,8 @@ pub struct WaveForm {
     pub timer: Timer,
     pub waveform: Vec<(f64, f64)>,
     pub playhead: usize,
+    // a fix for the waveform staying blank at startup if a file was provided as an argument
+    pub needs_refill: bool,
 }
 
 impl WaveForm {
@@ -60,6 +62,7 @@ impl WaveForm {
         };
         if dots >= 2 && self.waveform.len() != dots * 2 {
             self.waveform = vec![(0., 0.); dots * 2];
+            self.needs_refill = true;
         }
         let bins = self.waveform.len() / 2;
         let x_max = bins.saturating_sub(1).max(1) as f64;
@@ -234,6 +237,7 @@ impl Default for WaveForm {
                 plus_sign: None,
                 minus_sign: None,
             },
+            needs_refill: false,
         }
     }
 }
